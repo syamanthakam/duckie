@@ -1,16 +1,20 @@
-# Infrastructure Notes
+# Infrastructure notes
 
-This folder documents how Duckie connects to the cloud.
+## Today
 
-Initial version keeps things simple:
+- The ESP32 uploads batches of readings to the backend's `POST /api/measurements/batch` over HTTP, with an optional
+  `X-API-Key` header (`DUCKIE_API_KEY` on the backend).
+- The backend stores readings in SQLite and serves the dashboards. It runs anywhere Python or Docker runs
+  (`backend/Dockerfile`), e.g. a Raspberry Pi at the lake or a small cloud VM.
 
-- ESP32 posts JSON measurements to the backend `/api/measurements` endpoint over HTTP.
-- Backend stores recent data in memory and exposes it via `GET /api/measurements`.
+## Planned: AWS
 
-Next steps (not implemented yet, but planned):
+| Step | Change |
+|---|---|
+| 1 | ESP32 publishes to an AWS IoT Core MQTT topic (`duckie/{device_id}/telemetry`) with per-device X.509 certificates instead of an API key. |
+| 2 | An IoT rule forwards messages to a Lambda that applies the same validation and alert rules as the backend (`schemas.py`, `alerts.py`). |
+| 3 | Readings land in S3 as daily partitioned JSON/Parquet for long-term analysis (Athena), and the latest values in DynamoDB for the dashboard. |
+| 4 | Alerts go to SNS (email/SMS). |
 
-- Use AWS IoT Core MQTT topics instead of raw HTTP from the ESP32.
-- Forward MQTT messages into AWS Lambda.
-- Store measurements in Amazon S3 (or DynamoDB) for long-term analysis.
-
-These steps match the architecture described in the project summary and can be implemented iteratively.
+The firmware already batches and timestamps readings at the source, so moving from HTTP to MQTT only changes the
+transport in `firmware/src/telemetry.cpp`.

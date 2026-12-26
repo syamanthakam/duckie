@@ -1,58 +1,72 @@
-# Running Duckie Locally
+# Running Duckie locally
 
-This guide shows how to run the backend locally and interact with it without any hardware.
+Everything below works without any hardware.
 
-## 1. Start the FastAPI backend
+## 1. Start the backend
 
 ```bash
 cd backend
 python -m venv .venv
-source .venv/bin/activate  # Windows: .venv\\Scripts\\activate
+source .venv/bin/activate        # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
-uvicorn app:app --reload --host 0.0.0.0 --port 8000
+uvicorn app:app --reload --port 8000
 ```
 
-The API will now be available at `http://localhost:8000`.
+Data is stored in `backend/duckie.db` (SQLite), so it survives restarts. Delete the file to start fresh.
 
-## 2. Post a sample measurement (no ESP32 required)
+- Web dashboard: http://localhost:8000
+- Interactive API docs: http://localhost:8000/docs
 
-Open a new terminal in the `duckie` repo root and run:
+## 2. Add data
+
+**Simulated boats** (recommended):
 
 ```bash
-curl -X POST "http://localhost:8000/api/measurements" \
+python simulate.py --backfill-hours 24 --every-minutes 5   # a day of history, uploaded in batches
+python simulate.py --devices 3 --interval 2                # live readings until Ctrl+C
+```
+
+The simulator drifts values slowly and now and then creates a pollution event (turbidity up, pH down), so you'll
+see alerts on the dashboard.
+
+**By hand with curl:**
+
+```bash
+curl -X POST http://localhost:8000/api/measurements \
   -H "Content-Type: application/json" \
-  -d '{
-    "device_id": "duckie-sim-001",
-    "temperature": 23.5,
-    "turbidity": 2.8,
-    "ph": 7.0
-  }'
+  -d '{"device_id": "duckie-sim-001", "temperature": 23.5, "turbidity": 2.8, "ph": 7.0}'
 ```
 
-You should see a small JSON response confirming it was stored.
+The response is the stored reading, including any alerts.
 
-## 3. List recent measurements
+## 3. Look at it
 
 ```bash
-curl "http://localhost:8000/api/measurements?limit=10" | jq
+python dashboard.py                       # latest 10 readings, alerts in red
+python dashboard.py --device duckie-sim-001 --limit 20
+python dashboard.py --summary             # min / mean / max per boat
+python dashboard.py --watch 5             # refresh every 5 s
 ```
-
-If you don't have `jq` installed, you can omit the pipe and just see the raw JSON.
-
-## 4. Use the simple dashboard script
-
-There is a tiny Python script that acts as a CLI-style dashboard.
 
 ```bash
-cd backend
-source .venv/bin/activate  # if not already active
-python dashboard.py
+curl "http://localhost:8000/api/measurements?device_id=duckie-sim-001&limit=5"
+curl "http://localhost:8000/api/stats?device_id=duckie-sim-001"
+curl "http://localhost:8000/api/alerts"
+curl -o readings.csv "http://localhost:8000/api/export.csv"
 ```
 
-You should see human-readable lines like:
+## 4. Require an API key for devices (optional)
 
-```text
-[2026-02-05T18:05:00Z] device=duckie-sim-001 T=23.5C turbidity=2.8 NTU pH=7.0
+```bash
+DUCKIE_API_KEY=change-me uvicorn app:app --port 8000          # Windows PowerShell: $env:DUCKIE_API_KEY="change-me"
+python simulate.py --api-key change-me
 ```
 
-This gives reviewers a quick way to see how the system behaves without needing real hardware or AWS.
+Posting without the key now returns 401; reading data stays open for the dashboards.
+
+## 5. Run the tests
+
+```bash
+pip install -r requirements-dev.txt
+pytest -q
+```
