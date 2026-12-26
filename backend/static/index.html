@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Duckie – water quality dashboard</title>
+<link rel="icon" href="data:,">
+<script src="/static/vendor/chart.umd.min.js"></script>
+<style>
+  :root { --bg:#f6f8fa; --card:#fff; --ink:#1f2328; --muted:#656d76; --line:#d0d7de; --warn:#cf222e; --ok:#1a7f37; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; background:var(--bg); color:var(--ink); }
+  header { display:flex; flex-wrap:wrap; gap:12px; align-items:center; justify-content:space-between;
+           padding:16px 24px; background:var(--card); border-bottom:1px solid var(--line); }
+  h1 { font-size:18px; margin:0; }
+  header .controls { display:flex; gap:8px; align-items:center; }
+  select, button, a.btn { font:inherit; padding:6px 10px; border:1px solid var(--line); border-radius:6px;
+                          background:var(--card); color:var(--ink); text-decoration:none; cursor:pointer; }
+  main { max-width:1200px; margin:0 auto; padding:20px 24px 40px; display:grid; gap:16px; }
+  .tiles { display:grid; grid-template-columns:repeat(auto-fit, minmax(170px, 1fr)); gap:12px; }
+  .tile, .card { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:14px 16px; }
+  .tile .label { color:var(--muted); font-size:12px; text-transform:uppercase; letter-spacing:.04em; }
+  .tile .value { font-size:26px; font-weight:600; margin-top:4px; }
+  .tile .sub { color:var(--muted); font-size:12px; }
+  .charts { display:grid; grid-template-columns:repeat(auto-fit, minmax(320px, 1fr)); gap:12px; }
+  .card h2 { font-size:14px; margin:0 0 8px; }
+  canvas { width:100% !important; height:220px !important; }
+  table { width:100%; border-collapse:collapse; }
+  th, td { text-align:left; padding:6px 8px; border-bottom:1px solid var(--line); font-variant-numeric:tabular-nums; }
+  th { color:var(--muted); font-weight:500; font-size:12px; }
+  .warn { color:var(--warn); }
+  .ok { color:var(--ok); }
+  .empty { color:var(--muted); padding:24px; text-align:center; }
+</style>
+</head>
+<body>
+<header>
+  <h1>🦆 Duckie water quality</h1>
+  <div class="controls">
+    <label for="device">Device</label>
+    <select id="device"></select>
+    <a class="btn" id="csv" href="/api/export.csv">Download CSV</a>
+    <span id="updated" class="sub" style="color:var(--muted)"></span>
+  </div>
+</header>
+<main>
+  <section class="tiles" id="tiles"></section>
+  <section class="charts">
+    <div class="card"><h2>Temperature (°C)</h2><canvas id="c-temperature"></canvas></div>
+    <div class="card"><h2>Turbidity (NTU)</h2><canvas id="c-turbidity"></canvas></div>
+    <div class="card"><h2>pH</h2><canvas id="c-ph"></canvas></div>
+  </section>
+  <section class="card">
+    <h2>Recent alerts</h2>
+    <div id="alerts"></div>
+  </section>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const charts = {};
+let thresholds = {};
+
+async function get(url) {
+  const r = await fetch(url);
+  if (!r.ok) throw new Error(url + " -> " + r.status);
+  return r.json();
+}
+
+function esc(s) {
+  return String(s).replace(/[&<>"']/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+}
+
+function lineChart(id, label, color, limits) {
+  const ctx = $(id);
+  const datasets = [{ label, data: [], borderColor: color, backgroundColor: color, pointRadius: 0, borderWidth: 2, tension: .25 }];
+  for (const [name, value] of limits) {
+    datasets.push({ label: name, data: [], borderColor: "#cf222e", borderDash: [6, 4], pointRadius: 0, borderWidth: 1, limit: value });
+  }
+  return new Chart(ctx, {
+    type: "line",
+    data: { labels: [], datasets },
+    options: { animation: false, responsive: true, maintainAspectRatio: false,
+               plugins: { legend: { display: limits.length > 0, labels: { boxWidth: 12 } } },
+               scales: { x: { ticks: { maxTicksLimit: 6 } } } },
+  });
+}
+
+function setChart(chart, labels, values) {
+  chart.data.labels = labels;
+  chart.data.datasets[0].data = values;
+  for (const ds of chart.data.datasets.slice(1)) ds.data = labels.map(() => ds.limit);
+  chart.update();
+}
+
+function tile(label, value, sub, warn) {
+  return `<div class="tile"><div class="label">${esc(label)}</div>` +
+         `<div class="value ${warn ? "warn" : ""}">${esc(value)}</div><div class="sub">${esc(sub)}</div></div>`;
+}
+
+async function loadDevices() {
+  const devices = await get("/api/devices");
+  const sel = $("device");
+  const current = sel.value;
+  sel.innerHTML = devices.map((d) => `<option value="${esc(d.device_id)}">${esc(d.device_id)}</option>`).join("");
+  if (current && devices.some((d) => d.device_id === current)) sel.value = current;
+  return devices;
+}
+
+async function refresh() {
+  try {
+    const devices = await loadDevices();
+    const id = $("device").value;
+    $("csv").href = "/api/export.csv" + (id ? "?device_id=" + encodeURIComponent(id) : "");
+    if (!id) {
+      $("tiles").innerHTML = '<div class="tile empty" style="grid-column:1/-1">No data yet. Run <code>python simulate.py</code> or switch on a Duckie.</div>';
+      return;
+    }
+    const q = "device_id=" + encodeURIComponent(id);
+    const [rows, stats, alertRows] = await Promise.all([
+      get(`/api/measurements?${q}&limit=200`), get(`/api/stats?${q}`), get(`/api/alerts?${q}&limit=20`)]);
+    const latest = rows[0];
+    const dev = devices.find((d) => d.device_id === id);
+    const age = latest ? Math.round((Date.now() - new Date(latest.timestamp)) / 1000) : null;
+    $("tiles").innerHTML =
+      tile("Temperature", latest.temperature.toFixed(1) + " °C", `avg ${stats.temperature.mean.toFixed(1)} °C`, latest.temperature > thresholds.temperature_max) +
+      tile("Turbidity", latest.turbidity.toFixed(1) + " NTU", `max ${stats.turbidity.max.toFixed(1)} NTU`, latest.turbidity > thresholds.turbidity_max) +
+      tile("pH", latest.ph.toFixed(2), `range ${stats.ph.min.toFixed(2)} – ${stats.ph.max.toFixed(2)}`, latest.ph < thresholds.ph_min || latest.ph > thresholds.ph_max) +
+      tile("Readings", dev.measurements, `${stats.alert_count} with alerts`, false) +
+      tile("Last reading", age < 120 ? age + " s ago" : new Date(latest.timestamp).toLocaleString(), latest.battery_v ? `battery ${latest.battery_v} V` : "", age > 600);
+    const series = rows.slice().reverse();
+    const labels = series.map((m) => new Date(m.timestamp).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }));
+    setChart(charts.temperature, labels, series.map((m) => m.temperature));
+    setChart(charts.turbidity, labels, series.map((m) => m.turbidity));
+    setChart(charts.ph, labels, series.map((m) => m.ph));
+    $("alerts").innerHTML = alertRows.length
+      ? "<table><tr><th>Time</th><th>Alert</th><th>Temp</th><th>Turbidity</th><th>pH</th></tr>" +
+        alertRows.map((m) => `<tr><td>${esc(new Date(m.timestamp).toLocaleString())}</td><td class="warn">${esc(m.alerts.join("; "))}</td>` +
+                             `<td>${m.temperature}</td><td>${m.turbidity}</td><td>${m.ph}</td></tr>`).join("") + "</table>"
+      : '<div class="empty ok">No alerts for this device.</div>';
+    $("updated").textContent = "Updated " + new Date().toLocaleTimeString();
+  } catch (e) {
+    $("updated").textContent = "Can't reach the backend: " + e.message;
+  }
+}
+
+(async function start() {
+  thresholds = await get("/api/thresholds").catch(() => ({}));
+  charts.temperature = lineChart("c-temperature", "temperature", "#0969da", [["limit", thresholds.temperature_max]]);
+  charts.turbidity = lineChart("c-turbidity", "turbidity", "#8250df", [["limit", thresholds.turbidity_max]]);
+  charts.ph = lineChart("c-ph", "pH", "#1a7f37", [["min", thresholds.ph_min], ["max", thresholds.ph_max]]);
+  $("device").addEventListener("change", refresh);
+  await refresh();
+  setInterval(refresh, 5000);
+})();
+</script>
+</body>
+</html>
