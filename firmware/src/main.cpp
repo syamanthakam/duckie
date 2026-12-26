@@ -1,89 +1,53 @@
+// Duckie firmware: samples water-quality sensors on a fixed interval, keeps readings in a buffer
+// while offline, and uploads them in batches to the FastAPI backend with the time they were taken.
 #include <Arduino.h>
-#include <WiFi.h>
-#include <HTTPClient.h>
-#include <ArduinoJson.h>
+#include <time.h>
 
-// Basic firmware sketch for Duckie water monitoring
-// Reads dummy water-quality data and posts it to a backend API.
+#include "config.h"
+#include "sensors.h"
+#include "telemetry.h"
 
-// TODO: replace with real credentials and sensor wiring
-const char* WIFI_SSID = "YOUR_WIFI_SSID";
-const char* WIFI_PASS = "YOUR_WIFI_PASSWORD";
+using namespace duckie;
 
-const char* BACKEND_URL = "http://your-backend-host/api/measurements"; // replace when backend is deployed
+static Buffer g_buffer;
+static unsigned long g_lastSample = 0;
+static unsigned long g_nextUpload = 0;  // after a failed upload, wait before trying again
+static bool g_firstSample = true;
 
-void connectWifi() {
-  WiFi.mode(WIFI_STA);
-  WiFi.begin(WIFI_SSID, WIFI_PASS);
-  Serial.print("Connecting to WiFi");
-  while (WiFi.status() != WL_CONNECTED) {
-    delay(500);
-    Serial.print(".");
-  }
-  Serial.println();
-  Serial.print("Connected, IP address: ");
-  Serial.println(WiFi.localIP());
+static uint32_t utcNow() {
+  const time_t now = time(nullptr);
+  return now > 1700000000 ? (uint32_t)now : 0;  // 0 until NTP has synced
 }
-
-struct Measurement {
-  float temperature;
-  float turbidity;
-  float ph;
-};
-
-Measurement readSensors() {
-  // TODO: replace with real sensor code (e.g., analogRead, I2C sensors, etc.)
-  Measurement m{};
-  m.temperature = 24.5; // deg C
-  m.turbidity = 3.2;    // NTU
-  m.ph = 7.1;
-  return m;
-}
-
-void postMeasurement(const Measurement& m) {
-  if (WiFi.status() != WL_CONNECTED) {
-    Serial.println("WiFi not connected, skipping POST");
-    return;
-  }
-
-  HTTPClient http;
-  http.begin(BACKEND_URL);
-  http.addHeader("Content-Type", "application/json");
-
-  StaticJsonDocument<256> doc;
-  doc["device_id"] = "duckie-esp32-001";
-  doc["temperature"] = m.temperature;
-  doc["turbidity"] = m.turbidity;
-  doc["ph"] = m.ph;
-
-  String body;
-  serializeJson(doc, body);
-
-  int code = http.POST(body);
-  Serial.print("POST /measurements -> status: ");
-  Serial.println(code);
-
-  http.end();
-}
-
-unsigned long lastPost = 0;
-const unsigned long POST_INTERVAL_MS = 30 * 1000; // 30 seconds
 
 void setup() {
   Serial.begin(115200);
-  delay(1000);
-  Serial.println("Duckie firmware starting...");
-  connectWifi();
+  delay(500);
+  Serial.printf("\nDuckie firmware starting (device %s, %s sensors)\n", DEVICE_ID,
+                USE_SIMULATED_SENSORS ? "simulated" : "real");
+  sensorsBegin();
+  wifiBegin();
 }
 
 void loop() {
-  unsigned long now = millis();
-  if (now - lastPost >= POST_INTERVAL_MS) {
-    lastPost = now;
-    Measurement m = readSensors();
-    Serial.println("Sending measurement...");
-    postMeasurement(m);
+  const unsigned long now = millis();
+  if (g_firstSample || now - g_lastSample >= SAMPLE_INTERVAL_MS) {
+    g_firstSample = false;
+    g_lastSample = now;
+    Reading r = readSensors();
+    r.epoch = utcNow();
+    g_buffer.push(r);
+    const RawVolts raw = lastRawVolts();
+    Serial.printf("T=%.2fC turbidity=%.1fNTU pH=%.2f battery=%.2fV | raw turbidity=%.3fV pH=%.3fV | buffered=%d dropped=%lu\n",
+                  r.temperature, r.turbidity, r.ph, r.battery, raw.turbidity, raw.ph, g_buffer.size(),
+                  (unsigned long)g_buffer.dropped());
   }
 
-  delay(100);
+  if (g_buffer.size() >= UPLOAD_EVERY_N_SAMPLES && (long)(now - g_nextUpload) >= 0 && wifiReady()) {
+    // Drain the backlog a batch at a time; on a failure, wait 15 s before trying again.
+    int sent = 0;
+    while (!g_buffer.empty() && (sent = uploadBatch(g_buffer)) > 0) {
+    }
+    if (sent < 0) g_nextUpload = millis() + 15000;
+  }
+  delay(50);
 }
