@@ -30,6 +30,11 @@
   th { color:var(--muted); font-weight:500; font-size:12px; }
   .warn { color:var(--warn); }
   .ok { color:var(--ok); }
+  .badge { font-size:12px; font-weight:600; padding:2px 8px; border-radius:999px; border:1px solid currentColor; }
+  .badge.sim { color:#9a6700; }
+  .badge.off { color:var(--warn); }
+  .badge.on { color:var(--ok); }
+  .badge:empty { display:none; }
   .empty { color:var(--muted); padding:24px; text-align:center; }
 </style>
 </head>
@@ -39,6 +44,8 @@
   <div class="controls">
     <label for="device">Device</label>
     <select id="device"></select>
+    <span class="badge" id="status" role="status"></span>
+    <span class="badge" id="source" title="Where these readings came from"></span>
     <a class="btn" id="csv" href="/api/export.csv">Download CSV</a>
     <span id="updated" class="sub" style="color:var(--muted)"></span>
   </div>
@@ -97,6 +104,16 @@ function tile(label, value, sub, warn) {
          `<div class="value ${warn ? "warn" : ""}">${esc(value)}</div><div class="sub">${esc(sub)}</div></div>`;
 }
 
+// A value is null when its sensor failed.
+const num = (v, digits, unit = "") => (v == null ? "no data" : v.toFixed(digits) + unit);
+const over = (v, limit) => v != null && v > limit;
+const under = (v, limit) => v != null && v < limit;
+
+function badge(id, text, cls) {
+  $(id).textContent = text;
+  $(id).className = "badge " + cls;
+}
+
 async function loadDevices() {
   const devices = await get("/api/devices");
   const sel = $("device");
@@ -121,10 +138,14 @@ async function refresh() {
     const latest = rows[0];
     const dev = devices.find((d) => d.device_id === id);
     const age = latest ? Math.round((Date.now() - new Date(latest.timestamp)) / 1000) : null;
+    badge("status", dev.status, dev.status === "online" ? "on" : "off");
+    const sim = rows.filter((m) => m.source === "simulated").length;
+    badge("source", { sensor: "sensor data", simulated: "simulated data", unknown: "source not stated" }[latest.source] +
+      (sim && sim < rows.length ? " (mixed)" : ""), latest.source === "sensor" && !sim ? "on" : "sim");
     $("tiles").innerHTML =
-      tile("Temperature", latest.temperature.toFixed(1) + " °C", `avg ${stats.temperature.mean.toFixed(1)} °C`, latest.temperature > thresholds.temperature_max) +
-      tile("Turbidity", latest.turbidity.toFixed(1) + " NTU", `max ${stats.turbidity.max.toFixed(1)} NTU`, latest.turbidity > thresholds.turbidity_max) +
-      tile("pH", latest.ph.toFixed(2), `range ${stats.ph.min.toFixed(2)} – ${stats.ph.max.toFixed(2)}`, latest.ph < thresholds.ph_min || latest.ph > thresholds.ph_max) +
+      tile("Temperature", num(latest.temperature, 1, " °C"), `avg ${num(stats.temperature?.mean, 1, " °C")}`, over(latest.temperature, thresholds.temperature_max)) +
+      tile("Turbidity", num(latest.turbidity, 1, " NTU"), `max ${num(stats.turbidity?.max, 1, " NTU")}`, over(latest.turbidity, thresholds.turbidity_max)) +
+      tile("pH", num(latest.ph, 2), stats.ph ? `range ${num(stats.ph.min, 2)} – ${num(stats.ph.max, 2)}` : "", under(latest.ph, thresholds.ph_min) || over(latest.ph, thresholds.ph_max)) +
       tile("Readings", dev.measurements, `${stats.alert_count} with alerts`, false) +
       tile("Last reading", age < 120 ? age + " s ago" : new Date(latest.timestamp).toLocaleString(), latest.battery_v ? `battery ${latest.battery_v} V` : "", age > 600);
     const series = rows.slice().reverse();
@@ -135,7 +156,7 @@ async function refresh() {
     $("alerts").innerHTML = alertRows.length
       ? "<table><tr><th>Time</th><th>Alert</th><th>Temp</th><th>Turbidity</th><th>pH</th></tr>" +
         alertRows.map((m) => `<tr><td>${esc(new Date(m.timestamp).toLocaleString())}</td><td class="warn">${esc(m.alerts.join("; "))}</td>` +
-                             `<td>${m.temperature}</td><td>${m.turbidity}</td><td>${m.ph}</td></tr>`).join("") + "</table>"
+                             `<td>${m.temperature ?? "–"}</td><td>${m.turbidity ?? "–"}</td><td>${m.ph ?? "–"}</td></tr>`).join("") + "</table>"
       : '<div class="empty ok">No alerts for this device.</div>';
     $("updated").textContent = "Updated " + new Date().toLocaleTimeString();
   } catch (e) {

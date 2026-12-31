@@ -64,7 +64,7 @@ def test_batch_upload_with_device_timestamps(client):
     batch = {"measurements": [reading(timestamp=(t0 + timedelta(minutes=i)).isoformat(), ph=7 + i / 10)
                               for i in range(5)]}
     out = client.post("/api/measurements/batch", json=batch).json()
-    assert out == {"stored": 5, "alerts": 0}
+    assert out == {"stored": 5, "duplicates": 0, "alerts": 0, "rejected": []}
     window = client.get("/api/measurements", params={
         "since": (t0 + timedelta(minutes=1)).isoformat(), "until": (t0 + timedelta(minutes=3)).isoformat(),
         "order": "oldest"}).json()

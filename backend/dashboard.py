@@ -32,6 +32,12 @@ def fmt_time(ts: str) -> str:
     return datetime.fromisoformat(ts.replace("Z", "+00:00")).astimezone().strftime("%Y-%m-%d %H:%M:%S")
 
 
+def num(v: float | None, spec: str) -> str:
+    """Format a value, or show a dash when that sensor sent nothing."""
+    width = int(spec.split(".")[0])
+    return f"{'-':>{width}}" if v is None else f"{v:>{spec}f}"
+
+
 def show_latest(url: str, device: str | None, limit: int) -> None:
     rows = fetch(url, "/api/measurements", device_id=device, limit=limit)
     if not rows:
@@ -39,8 +45,9 @@ def show_latest(url: str, device: str | None, limit: int) -> None:
         return
     print(f"Latest {len(rows)} reading(s), newest first:\n")
     for m in rows:
-        line = (f"[{fmt_time(m['timestamp'])}] {m['device_id']:<18} T={m['temperature']:>5.1f}C  "
-                f"turbidity={m['turbidity']:>6.1f} NTU  pH={m['ph']:>5.2f}")
+        line = (f"[{fmt_time(m['timestamp'])}] {m['device_id']:<18} T={num(m['temperature'], '5.1')}C  "
+                f"turbidity={num(m['turbidity'], '6.1')} NTU  pH={num(m['ph'], '5.2')}"
+                + ("  (simulated)" if m["source"] == "simulated" else ""))
         if m["alerts"]:
             line = f"{RED}{line}  ! {'; '.join(m['alerts'])}{RESET}"
         print(line)
@@ -51,15 +58,17 @@ def show_summary(url: str) -> None:
     if not devices:
         print("No devices have reported yet.")
         return
-    print(f"{'device':<18} {'readings':>8}  {'temperature C':>20}  {'turbidity NTU':>20}  {'pH':>17}  alerts  last seen")
+    print(f"{'device':<18} {'readings':>8}  {'temperature C':>20}  {'turbidity NTU':>20}  {'pH':>17}  alerts  status   last seen")
     for d in devices:
         s = fetch(url, "/api/stats", device_id=d["device_id"])
 
         def rng(k: str) -> str:
+            if s[k] is None:
+                return "-"
             return f"{s[k]['min']:.1f}/{s[k]['mean']:.1f}/{s[k]['max']:.1f}"
 
         print(f"{d['device_id']:<18} {d['measurements']:>8}  {rng('temperature'):>20}  {rng('turbidity'):>20}  "
-              f"{rng('ph'):>17}  {s['alert_count']:>6}  {fmt_time(d['last_seen'])}")
+              f"{rng('ph'):>17}  {s['alert_count']:>6}  {d['status']:<7}  {fmt_time(d['last_seen'])}")
     print(f"{DIM}(min/mean/max){RESET}")
 
 

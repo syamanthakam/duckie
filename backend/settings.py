@@ -12,6 +12,10 @@ def _float(name: str, default: float) -> float:
         return default
 
 
+def _bool(name: str) -> bool:
+    return os.environ.get(name, "").strip().lower() in ("1", "true", "yes", "on")
+
+
 @dataclass(frozen=True)
 class Thresholds:
     """Alert limits. Defaults are general guide values; set your own for the water you monitor."""
@@ -28,6 +32,12 @@ class Settings:
     # If set, devices must send this value in the X-API-Key header to post measurements.
     api_key: str = field(default_factory=lambda: os.environ.get("DUCKIE_API_KEY", ""))
     thresholds: Thresholds = field(default_factory=Thresholds)
+    # A boat that hasn't been heard from for this long is shown as offline.
+    offline_after_min: float = field(default_factory=lambda: _float("DUCKIE_OFFLINE_MIN", 10.0))
+    # Where to send alerts (a Slack or Discord webhook, for example). Empty turns notifications off.
+    webhook_url: str = field(default_factory=lambda: os.environ.get("DUCKIE_WEBHOOK_URL", ""), repr=False)
+    alert_cooldown_min: float = field(default_factory=lambda: _float("DUCKIE_ALERT_COOLDOWN_MIN", 60.0))
+    notify_simulated: bool = field(default_factory=lambda: _bool("DUCKIE_NOTIFY_SIMULATED"))
 
 
 def get_settings() -> Settings:
