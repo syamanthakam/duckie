@@ -48,7 +48,11 @@ struct Reading {
   float ph;
   float battery;
   uint32_t epoch;
+  uint32_t takenMs;  // millis() when it was taken, used to work out epoch once the clock syncs
 };
+
+// A reading can be sent if at least one of its sensors worked.
+inline bool hasAnyValue(const Reading& r) { return !isnan(r.temperature) || !isnan(r.turbidity) || !isnan(r.ph); }
 
 // Fixed-size FIFO that keeps readings while WiFi or the backend is down.
 // When full, the oldest reading is dropped so the newest data always survives.
@@ -65,6 +69,7 @@ class ReadingBuffer {
     count_++;
   }
   const Reading& at(int i) const { return items_[(head_ + i) % N]; }
+  Reading& at(int i) { return items_[(head_ + i) % N]; }
   void popFront(int n) {
     if (n > count_) n = count_;
     head_ = (head_ + n) % N;
@@ -80,5 +85,19 @@ class ReadingBuffer {
   int count_ = 0;
   uint32_t dropped_ = 0;
 };
+
+// Readings taken before the clock synced (e.g. switched on far from WiFi) have no time yet. Once the time is known,
+// work out when each was taken from how long ago that was. Unsigned maths keeps this right when millis() wraps.
+template <int N>
+int fillMissingTimes(ReadingBuffer<N>& buffer, uint32_t nowEpoch, uint32_t nowMs) {
+  int filled = 0;
+  for (int i = 0; i < buffer.size(); i++) {
+    Reading& r = buffer.at(i);
+    if (r.epoch != 0) continue;
+    r.epoch = nowEpoch - (nowMs - r.takenMs) / 1000;
+    filled++;
+  }
+  return filled;
+}
 
 }  // namespace duckie

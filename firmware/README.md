@@ -7,9 +7,13 @@ Every `SAMPLE_INTERVAL_MS` (30 s by default) the boat:
 1. reads the sensors, taking the **median of 31 ADC samples** per analog channel to ignore spikes;
 2. converts voltages to turbidity (NTU) and pH with the calibration in `include/config.h`;
 3. stamps the reading with **UTC time from NTP** (so readings taken offline keep their real time);
-4. adds it to a **buffer of 120 readings** (one hour at the default rate) that survives WiFi drop-outs;
+4. adds it to a **buffer of 1440 readings** (12 hours at the default rate) that survives WiFi drop-outs, but not a restart;
 5. uploads the buffer in batches of up to 50 to `POST /api/measurements/batch`, removing readings only after the
-   backend confirms them.
+   backend confirms them. A batch sent twice is stored once.
+
+Each reading says whether it is `simulated` or from a real `sensor`. If one sensor fails, its value is left out and the
+others are still sent. If the boat starts without WiFi, readings wait up to two minutes for the clock; the time of
+earlier readings is filled in once it syncs.
 
 If WiFi is down it reconnects in the background with growing back-off (2 s up to 5 min) without pausing sampling.
 If the buffer fills up, the oldest readings are dropped first and the count is printed on the serial monitor.
