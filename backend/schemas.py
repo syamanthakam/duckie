@@ -2,18 +2,22 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
-from typing import Optional
+from typing import Any, Literal, Optional
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 DEVICE_ID_PATTERN = r"^[A-Za-z0-9_.-]{1,64}$"
+# Where a reading came from. "unknown" is for devices that don't say, and for data stored before this existed.
+Source = Literal["sensor", "simulated", "unknown"]
 
 
 class MeasurementIn(BaseModel):
     device_id: str = Field(pattern=DEVICE_ID_PATTERN, examples=["duckie-esp32-001"])
-    temperature: float = Field(ge=-5, le=60, description="Water temperature in degrees C")
-    turbidity: float = Field(ge=0, le=4000, description="Turbidity in NTU")
-    ph: float = Field(ge=0, le=14)
+    # Leave a value out (or send null) when its sensor has failed; the working sensors' values are still kept.
+    temperature: Optional[float] = Field(default=None, ge=-5, le=60, description="Water temperature in degrees C")
+    turbidity: Optional[float] = Field(default=None, ge=0, le=4000, description="Turbidity in NTU")
+    ph: Optional[float] = Field(default=None, ge=0, le=14)
+    source: Source = Field(default="unknown", description="'sensor' for real water, 'simulated' for test data")
     timestamp: Optional[datetime] = Field(
         default=None, description="When the reading was taken (UTC). Omit to use the time it arrives."
     )
@@ -33,13 +37,20 @@ class MeasurementIn(BaseModel):
             raise ValueError("timestamp is in the future; check the device clock")
         return v
 
+    @model_validator(mode="after")
+    def _has_a_value(self) -> "MeasurementIn":
+        if self.temperature is None and self.turbidity is None and self.ph is None:
+            raise ValueError("send at least one of temperature, turbidity or ph")
+        return self
+
 
 class Measurement(BaseModel):
     id: int
     device_id: str
-    temperature: float
-    turbidity: float
-    ph: float
+    temperature: Optional[float]
+    turbidity: Optional[float]
+    ph: Optional[float]
+    source: Source
     timestamp: datetime
     received_at: datetime
     battery_v: Optional[float] = None
@@ -49,12 +60,20 @@ class Measurement(BaseModel):
 
 
 class BatchIn(BaseModel):
-    measurements: list[MeasurementIn] = Field(min_length=1, max_length=500)
+    # Checked one by one in the endpoint, so a single bad reading doesn't cost the whole batch.
+    measurements: list[Any] = Field(min_length=1, max_length=500, description="Same fields as POST /api/measurements")
+
+
+class Rejected(BaseModel):
+    index: int
+    error: str
 
 
 class BatchOut(BaseModel):
     stored: int
+    duplicates: int
     alerts: int
+    rejected: list[Rejected]
 
 
 class Device(BaseModel):
@@ -62,6 +81,8 @@ class Device(BaseModel):
     measurements: int
     first_seen: datetime
     last_seen: datetime
+    last_received: datetime
+    status: Literal["online", "offline"]
     latest: Measurement
 
 

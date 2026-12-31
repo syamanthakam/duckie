@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python: ["3.11", "3.13"]
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: pip install -r requirements-dev.txt
+      - run: pytest -q
+
+  firmware:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: firmware
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: actions/cache@v4
+        with:
+          path: ~/.platformio
+          key: pio-${{ hashFiles('firmware/platformio.ini') }}
+      - run: pip install platformio
+      - run: cp include/config.example.h include/config.h
+      - name: Unit tests
+        run: pio test -e native
+      - name: Build with simulated sensors
+        run: pio run -e esp32dev
+      - name: Build with real sensor drivers
+        run: |
+          sed -i 's/#define USE_SIMULATED_SENSORS 1/#define USE_SIMULATED_SENSORS 0/' include/config.h
+          grep -q '#define USE_SIMULATED_SENSORS 0' include/config.h
+          pio run -e esp32dev

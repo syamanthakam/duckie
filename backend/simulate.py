@@ -48,6 +48,7 @@ class Boat:
             "temperature": round(self.temperature + daily, 2),
             "turbidity": round(self.turbidity + bump * rng.uniform(4, 12), 2),
             "ph": round(min(14, max(0, self.ph - bump * rng.uniform(0.8, 1.6))), 2),
+            "source": "simulated",
             "battery_v": round(self.battery_v, 3),
             "timestamp": t.isoformat(),
         }
@@ -98,6 +99,8 @@ def backfill(args) -> None:
             out = post(s, args.url, "/api/measurements/batch", {"measurements": pending}, args.api_key)
             total += out["stored"]
             alerts += out["alerts"]
+            if out["rejected"]:
+                print(f"Backend rejected {len(out['rejected'])} reading(s): {out['rejected'][0]['error']}")
             pending = []
     print(f"Uploaded {total} readings ({alerts} with alerts) covering the last {args.backfill_hours} h.")
 

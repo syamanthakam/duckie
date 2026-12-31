@@ -52,6 +52,30 @@ void test_buffer_keeps_order_and_drops_oldest_when_full() {
   TEST_ASSERT_EQUAL_FLOAT(6.0f, b.at(0).temperature);
 }
 
+void test_reading_is_sendable_if_any_sensor_works() {
+  TEST_ASSERT_TRUE(hasAnyValue(Reading{NAN, NAN, 7.0f, 4, 0}));
+  TEST_ASSERT_TRUE(hasAnyValue(Reading{20.0f, NAN, NAN, 4, 0}));
+  TEST_ASSERT_FALSE(hasAnyValue(Reading{NAN, NAN, NAN, 4, 0}));  // a battery voltage alone isn't a reading
+}
+
+void test_missing_times_are_worked_out_after_clock_sync() {
+  ReadingBuffer<3> b;
+  b.push(Reading{1, 0, 7, 4, 0, 5000});
+  b.push(Reading{2, 0, 7, 4, 1800000000u, 35000});  // already has a time: left alone
+  b.push(Reading{3, 0, 7, 4, 0, 65000});
+  TEST_ASSERT_EQUAL_INT(2, fillMissingTimes(b, 1800000100u, 65000));
+  TEST_ASSERT_EQUAL_UINT32(1800000040u, b.at(0).epoch);
+  TEST_ASSERT_EQUAL_UINT32(1800000000u, b.at(1).epoch);
+  TEST_ASSERT_EQUAL_UINT32(1800000100u, b.at(2).epoch);
+}
+
+void test_missing_times_survive_millis_wraparound() {
+  ReadingBuffer<1> b;
+  b.push(Reading{1, 0, 7, 4, 0, 0xFFFFFFFFu - 9999u});  // 10 s before the 49-day rollover
+  fillMissingTimes(b, 1800000100u, 20000);              // 20 s after it
+  TEST_ASSERT_EQUAL_UINT32(1800000070u, b.at(0).epoch);
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_turbidity_clear_water_is_near_zero);
@@ -61,5 +85,8 @@ int main() {
   RUN_TEST(test_ph_is_clamped_and_rejects_bad_calibration);
   RUN_TEST(test_median_ignores_spikes);
   RUN_TEST(test_buffer_keeps_order_and_drops_oldest_when_full);
+  RUN_TEST(test_reading_is_sendable_if_any_sensor_works);
+  RUN_TEST(test_missing_times_are_worked_out_after_clock_sync);
+  RUN_TEST(test_missing_times_survive_millis_wraparound);
   return UNITY_END();
 }

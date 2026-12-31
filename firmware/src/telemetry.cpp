@@ -48,9 +48,10 @@ static void isoTime(uint32_t epoch, char* out, size_t len) {
 static void addReading(JsonArray arr, const Reading& r) {
   JsonObject o = arr.add<JsonObject>();
   o["device_id"] = DEVICE_ID;
-  o["temperature"] = serialized(String(r.temperature, 2));
-  o["turbidity"] = serialized(String(r.turbidity, 2));
-  o["ph"] = serialized(String(r.ph, 2));
+  o["source"] = USE_SIMULATED_SENSORS ? "simulated" : "sensor";
+  if (!isnan(r.temperature)) o["temperature"] = serialized(String(r.temperature, 2));
+  if (!isnan(r.turbidity)) o["turbidity"] = serialized(String(r.turbidity, 2));
+  if (!isnan(r.ph)) o["ph"] = serialized(String(r.ph, 2));
   if (!isnan(r.battery)) o["battery_v"] = serialized(String(r.battery, 3));
   if (r.epoch) {
     char ts[25];
@@ -62,22 +63,17 @@ static void addReading(JsonArray arr, const Reading& r) {
 int uploadBatch(Buffer& buffer) {
   if (buffer.empty()) return 0;
 
-  // Readings with a failed sensor (NaN) can't be sent as JSON numbers; drop them with a log line.
-  while (!buffer.empty() && (isnan(buffer.at(0).temperature) || isnan(buffer.at(0).ph))) {
-    Serial.println("Dropping a reading with a failed sensor (temperature or pH missing)");
-    buffer.popFront(1);
-  }
   const int n = buffer.size() < kMaxBatch ? buffer.size() : kMaxBatch;
-  if (n == 0) return 0;
-
   JsonDocument doc;
   JsonArray arr = doc["measurements"].to<JsonArray>();
-  int added = 0;
   for (int i = 0; i < n; i++) {
-    const Reading& r = buffer.at(i);
-    if (isnan(r.temperature) || isnan(r.ph)) break;  // sent in the next batch after cleanup
-    addReading(arr, r);
-    added++;
+    // A failed sensor is left out and the others are still sent. If all failed there is nothing to send.
+    if (hasAnyValue(buffer.at(i))) addReading(arr, buffer.at(i));
+  }
+  if (arr.size() == 0) {
+    Serial.printf("Skipping %d reading(s): no sensor is responding\n", n);
+    buffer.popFront(n);
+    return n;
   }
   String body;
   serializeJson(doc, body);
@@ -89,18 +85,23 @@ int uploadBatch(Buffer& buffer) {
   if (strlen(API_KEY) > 0) http.addHeader("X-API-Key", API_KEY);
   const int code = http.POST(body);
   if (code == 201) {
-    buffer.popFront(added);
-    Serial.printf("Uploaded %d reading(s), %d still buffered\n", added, buffer.size());
+    buffer.popFront(n);
+    JsonDocument reply;
+    const int rejected = deserializeJson(reply, http.getString()) ? 0 : (int)reply["rejected"].size();
+    Serial.printf("Uploaded %d reading(s), %d still buffered\n", (int)arr.size() - rejected, buffer.size());
+    if (rejected) {
+      Serial.printf("Backend rejected %d: %s\n", rejected, reply["rejected"][0]["error"] | "unknown reason");
+    }
   } else if (code == 400 || code == 422) {
-    // The backend rejected the data itself (e.g. an impossible value). Retrying would block the
-    // buffer forever, so log it and move on. Auth or server errors are kept and retried instead.
-    Serial.printf("Backend rejected %d reading(s), dropping them: %s\n", added, http.getString().c_str());
-    buffer.popFront(added);
+    // The backend couldn't read the request at all (single bad values are reported in a 201 instead). Retrying
+    // would block the buffer forever, so log it and move on. Auth or server errors are kept and retried.
+    Serial.printf("Backend refused %d reading(s), dropping them: %s\n", (int)arr.size(), http.getString().c_str());
+    buffer.popFront(n);
   } else {
     Serial.printf("Upload failed (HTTP %d), will retry: %s\n", code, http.getString().c_str());
   }
   http.end();
-  return code == 201 ? added : -1;
+  return code == 201 ? n : -1;
 }
 
 }  // namespace duckie
